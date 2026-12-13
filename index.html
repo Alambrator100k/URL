@@ -228,6 +228,14 @@
       <div class="desc">فحص عبر محركات الحماية والذكاء الاصطناعي.</div>
     </div>
 
+    <div class="service">
+      <div class="logo">⚙️</div><br>
+      <button class="urlquery" onclick="scanHere()">فحص حقيقي من هنا (المحرك)</button>
+      <div class="desc">بيفحص الرابط فعلاً: VirusTotal وurlscan وقوايم التصيد وعمر الدومين.</div>
+    </div>
+
+    <div id="scanResult" style="display:none; width:min(900px,92vw); margin:18px auto; text-align:right; background:#0f172a; border:1px solid #334155; border-radius:14px; padding:18px; color:#e2e8f0;"></div>
+
     <button class="theme-toggle" onclick="toggleTheme()">🌗 تبديل الثيم</button>
   </div>
 
@@ -276,6 +284,83 @@
       urlvoid: "#0284c7",
       virustotal: "#1d4ed8"
     };
+
+
+    // ---- فحص حقيقي من المتصفح مباشرة على البروكسي (محرك Aql) ----
+    const AQL_BASE = "https://aql-proxy.alambrator.workers.dev";
+
+    function aqlHex(buf) {
+      return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    async function aqlProof() {
+      const r = await fetch(AQL_BASE + "/challenge");
+      if (!r.ok) throw new Error("مش قادر آخد تحدي الفحص (" + r.status + ")");
+      const j = await r.json();
+      const want = "0".repeat(j.difficulty);
+      for (let n = 0; n < 5000000; n++) {
+        const d = aqlHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(j.challenge + "." + n)));
+        if (d.startsWith(want)) return j.challenge + "." + n;
+      }
+      throw new Error("حل التحدي فشل");
+    }
+
+    function scanText(s) { return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+
+    function scanVerdictColor(v) {
+      return v === "malicious" ? "#ef4444" : v === "suspicious" ? "#f59e0b" : "#94a3b8";
+    }
+
+    async function scanHere() {
+      const url = document.getElementById("urlInput").value.trim();
+      const box = document.getElementById("scanResult");
+      if (!url) return alert("أدخل رابط أولاً");
+      box.style.display = "block";
+      box.innerHTML = "⏳ بيفحص الرابط فعلاً...";
+      try {
+        const proof = await aqlProof();
+        const r = await fetch(AQL_BASE + "/v1/scan/url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Aql-Proof": proof },
+          body: JSON.stringify({ url })
+        });
+        const j = await r.json();
+        if (!r.ok) {
+          box.innerHTML = '<div style="color:#f59e0b">الفحص مرفوض: ' + scanText(j && j.error ? j.error.message : r.status) + "</div>";
+          return;
+        }
+        const src = j.sources || {};
+        const vt = src.virustotal || {};
+        const us = src.urlscan || {};
+        const rd = src.rdap || {};
+        const op = src.openphish || {};
+        const lines = [];
+        lines.push('<div style="font-size:22px;font-weight:700;color:' + scanVerdictColor(j.verdict) + '">'
+          + (j.verdict === "malicious" ? "خبيث" : j.verdict === "suspicious" ? "مشبوه" : "النتيجة غير حاسمة")
+          + " — درجة " + scanText(j.score) + " من 100</div>");
+        if (j.reasons && j.reasons.length) {
+          lines.push('<ul style="margin:10px 0;padding-inline-start:20px">' + j.reasons.map(function (x) {
+            return "<li>" + scanText(x.detail) + (x.weight ? ' <span style="opacity:.6">(+' + scanText(x.weight) + ")</span>" : "") + "</li>";
+          }).join("") + "</ul>");
+        } else {
+          lines.push('<div style="opacity:.7;margin:10px 0">المحرك مرجعش أسباب خطر. ده مش ضمان أمان.</div>');
+        }
+        lines.push('<div style="margin-top:12px;font-size:14px;line-height:1.9;border-top:1px solid #334155;padding-top:10px">');
+        lines.push("<div><b>VirusTotal:</b> " + (vt.ok && vt.found
+          ? (scanText(vt.malicious) + " خبيث، " + scanText(vt.suspicious) + " مشبوه، " + scanText(vt.harmless) + " سليم، " + scanText(vt.undetected) + " مش واخد باله")
+          : vt.ok ? "معندهوش تحليل للرابط ده" : "مش شغال: " + scanText(vt.error || "غير معروف")) + "</div>");
+        lines.push("<div><b>urlscan.io:</b> " + (us.ok
+          ? (scanText(us.scanned) + " سكان، " + scanText(us.malicious) + " مصنّف خبيث" + (us.keyed ? " (بمفتاح)" : " (بحث عام)"))
+          : "مش شغال: " + scanText(us.error || "غير معروف")) + "</div>");
+        lines.push("<div><b>قايمة OpenPhish:</b> " + (op.ok ? (op.hit ? "الرابط موجود فيها" : "الرابط مش موجود فيها") : "مش شغالة دلوقتي") + "</div>");
+        lines.push("<div><b>عمر الدومين:</b> " + (rd.ok ? (scanText(rd.ageDays) + " يوم (متسجل " + scanText(String(rd.registered).slice(0, 10)) + ")") : "مش متاح") + "</div>");
+        lines.push("</div>");
+        lines.push('<div style="opacity:.6;font-size:12px;margin-top:10px">' + scanText(j.note || "") + "</div>");
+        box.innerHTML = lines.join("");
+      } catch (e) {
+        box.innerHTML = '<div style="color:#f59e0b">الفحص وقف: ' + scanText((e && e.message) || e) + "</div>";
+      }
+    }
 
     function checkURL(service) {
       const url = document.getElementById("urlInput").value.trim();
